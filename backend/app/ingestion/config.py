@@ -71,6 +71,7 @@ class IngestionSettings(BaseSettings):
     project_root: Path = DEFAULT_PROJECT_ROOT
     data_dir: Path | None = None
     raw_dir: Path | None = None
+    esa_local_dir: Path | None = None
     manifest_json_path: Path | None = None
     manifest_md_path: Path | None = None
 
@@ -100,6 +101,13 @@ class IngestionSettings(BaseSettings):
     @property
     def resolved_raw_dir(self) -> Path:
         return self.raw_dir if self.raw_dir is not None else self.resolved_data_dir / "raw"
+
+    @property
+    def resolved_esa_local_dir(self) -> Path | None:
+        if self.esa_local_dir is not None:
+            return self.esa_local_dir
+        candidate = self.resolved_data_dir / "ESA-Mission1"
+        return candidate if candidate.is_dir() else None
 
     @property
     def resolved_manifest_json_path(self) -> Path:

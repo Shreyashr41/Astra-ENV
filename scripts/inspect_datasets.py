@@ -77,8 +77,9 @@ def _markdown_summary(report: dict) -> str:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     root = args.root.resolve()
+    directory_target = root / "data" if (root / "data").is_dir() else root
     report = {
-        "directory": inspect_directory(root).model_dump(mode="json"),
+        "directory": inspect_directory(directory_target).model_dump(mode="json"),
         "datasets": inspect_all_datasets(root),
     }
     encoded = json.dumps(report, indent=2, ensure_ascii=False)

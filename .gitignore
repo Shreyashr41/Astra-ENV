@@ -46,6 +46,8 @@ yarn-error.log*
 pnpm-debug.log*
 
 # Telemetry Datasets & Generated Artifacts
+data/ESA-Mission1/
+data/ESA-Mission1/*
 data/raw/*
 !data/raw/.gitkeep
 !data/raw/esa/

@@ -105,6 +105,7 @@ Combined telemetry record count: 744856895.
 
 - `labels.csv`: 3589 rows
 - `anomaly_types.csv`: 200 rows
+- `anomaly_types.csv` null counts: `Dimensionality`: 4 nulls, `Locality`: 4 nulls, `Length`: 4 nulls (all 4 `Communication Gap` events).
 - `labels.csv` links `Channel` to `ID`; `StartTime` and `EndTime` are `Z`-suffixed label timestamps.
 - `anomaly_types.csv` links `ID` to `Class`, `Subclass`, `Category`, `Dimensionality`, `Locality`, and `Length`.
 - The channel table's `Target=YES/NO` flag is separate from the anomaly label relationship.
@@ -112,13 +113,14 @@ Combined telemetry record count: 744856895.
 ## Telecommand schema
 
 - Telecommand ZIP archives inspected: 698
+- Telecommand distinct structural schemas: 1
 - Telecommand root CSV rows: 698
 - Root CSV columns: Telecommand, Priority
-- Sequential inspection time: 46.996621 seconds
-- Each telecommand archive is represented by an independently named one-column series (for example `telecommand_1`).
-- Observed telecommand values are one-hot indicator data: `uint8` dtype.
+- Sequential inspection time: 40.215525 seconds
+- Each telecommand archive is represented by an independently named one-column series (for example `telecommand_1` through `telecommand_698`).
+- Observed telecommand values are one-hot indicator data: `uint8` dtype with a timezone-naive `DatetimeIndex`.
 - No telecommand archive inspection returned an unsafe path or pickle opcode error.
 - `telecommands.csv` contains `Telecommand` and `Priority`; Priority is an integer metadata column.
 - Metadata caveats are dataset-level: communication-gap and rare-event annotations are not channel CSV telemetry columns, and channel metadata with `Target=NO` must not be inferred as target telemetry.
 
-The inspected telecommand ZIP list contains 698 independent one-column indicators. Ignoring the indicator name in the column signature, all observed value dtype signatures are `uint8` and no schema-bearing structure diverged in the set reviewed.
+All 698 telecommand archives share 1 structural schema (1-column `uint8` + timezone-naive `DatetimeIndex`), differing only in indicator column name (`telecommand_1`..`telecommand_698`).

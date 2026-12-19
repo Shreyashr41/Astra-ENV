@@ -297,6 +297,26 @@ def test_inventory_remote_only_not_downloaded_vs_partial_and_extracted_no_collis
     assert by_rel["extracted/data/labeled_anomalies.csv"].status == ArtifactStatus.VERIFIED
 
 
+def test_inventory_recognizes_preextracted_esa_mission1(tmp_path: Path) -> None:
+    esa_local = tmp_path / "data" / "ESA-Mission1"
+    (esa_local / "telecommands").mkdir(parents=True)
+    (esa_local / "telecommands" / "telecommand_1.zip").write_bytes(b"local-pickle-archive")
+
+    settings = IngestionSettings(project_root=tmp_path, esa_local_dir=esa_local)
+    mgr = ManifestManager(settings)
+    manifest = mgr.load()
+    inv = DatasetInventoryService(settings=settings, manifest_manager=mgr)
+
+    report = inv.scan_all(verify_integrity=False, manifest=manifest)
+    esa_entry = report.datasets[DatasetId.ESA]
+
+    assert esa_entry.status == ArtifactStatus.PARTIAL
+    assert esa_entry.directory == "data/ESA-Mission1"
+    assert esa_entry.file_count == 1
+    assert esa_entry.total_bytes == len(b"local-pickle-archive")
+    assert any("Missions 2 & 3 excluded" in note for note in esa_entry.notes)
+
+
 def test_sync_from_inventory_updates_remote_only_and_missing_to_downloaded_without_verify(tmp_path: Path) -> None:
     for ds in DatasetId:
         d = tmp_path / "data" / "raw" / ds.value

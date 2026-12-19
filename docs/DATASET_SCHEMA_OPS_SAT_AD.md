@@ -37,34 +37,37 @@
 | train | int64 | label |
 | channel | str | identifier |
 | sampling | int64 | metadata |
-| duration | int64 | telemetry |
-| len | int64 | telemetry |
-| mean | float64 | telemetry |
-| var | float64 | telemetry |
-| std | float64 | telemetry |
-| kurtosis | float64 | telemetry |
-| skew | float64 | telemetry |
-| n_peaks | int64 | telemetry |
-| smooth10_n_peaks | int64 | telemetry |
-| smooth20_n_peaks | int64 | telemetry |
-| diff_peaks | int64 | telemetry |
-| diff2_peaks | int64 | telemetry |
-| diff_var | float64 | telemetry |
-| diff2_var | float64 | telemetry |
-| gaps_squared | int64 | telemetry |
-| len_weighted | int64 | telemetry |
-| var_div_duration | float64 | telemetry |
-| var_div_len | float64 | telemetry |
+| duration | int64 | engineered_feature |
+| len | int64 | engineered_feature |
+| mean | float64 | engineered_feature |
+| var | float64 | engineered_feature |
+| std | float64 | engineered_feature |
+| kurtosis | float64 | engineered_feature |
+| skew | float64 | engineered_feature |
+| n_peaks | int64 | engineered_feature |
+| smooth10_n_peaks | int64 | engineered_feature |
+| smooth20_n_peaks | int64 | engineered_feature |
+| diff_peaks | int64 | engineered_feature |
+| diff2_peaks | int64 | engineered_feature |
+| diff_var | float64 | engineered_feature |
+| diff2_var | float64 | engineered_feature |
+| gaps_squared | int64 | engineered_feature |
+| len_weighted | int64 | engineered_feature |
+| var_div_duration | float64 | engineered_feature |
+| var_div_len | float64 | engineered_feature |
 
 ## Splits and sampling
 
+- `segments.csv` sampling counts: `sampling=1` (237,165 rows) and `sampling=5` (66,328 rows), with `Z`-suffixed UTC timestamps (multi-rate stream, not 1-second-only).
+- `segments.csv` `label` counts: `a2` (75,272), `a3` (106,930), `a4` (21,027), `anomaly` (100,264).
 - `segments.csv` train/anomaly values: {"anomaly": {"0": 203229, "1": 100264}, "train": {"0": 78315, "1": 225178}}
-- `dataset.csv` train rows: 1594
-- `dataset.csv` anomaly rows: 434
-- Verified 1-second timestamps in `segments.csv`; timestamp strings end in `Z` and the observed `sampling` values are `1`.
+- `dataset.csv` sampling counts: `sampling=5` (1,330 rows) and `sampling=1` (793 rows).
+- `dataset.csv` `train` counts: 1,594 train (`1`) / 529 test (`0`).
+- `dataset.csv` `anomaly` counts: 434 anomaly (`1`) / 1,689 nominal (`0`).
+- `dataset.csv` 2x2 `train` x `anomaly` crosstab: `train_1_anomaly_0`=1,273, `train_1_anomaly_1`=321, `train_0_anomaly_0`=416, `train_0_anomaly_1`=113.
 
 ## Paper-vs-file discrepancies
 
-- The file uses column `anomaly`, not `label`.
-- Numeric `segment`, `sampling`, `train`, and `anomaly` columns are identifiers/split labels, not telemetry channels.
-- `value` is the raw telemetry measurement; `dataset.csv` numeric summary columns are engineered segment features, not raw telemetry streams.
+- `segments.csv` contains **both** string `label` (`a2`, `a3`, `a4`, `anomaly`) and binary `anomaly` (`0`/`1`), whereas `dataset.csv` uses binary `anomaly` (`0`/`1`) without `label`.
+- Numeric `segment`, `sampling`, `train`, and `anomaly` columns are identifiers/metadata/split labels, not telemetry channels.
+- `value` in `segments.csv` is the raw telemetry measurement; `dataset.csv` columns `duration` through `var_div_len` are `engineered_feature` summary columns, not raw telemetry streams.

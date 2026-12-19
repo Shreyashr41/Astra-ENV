@@ -92,16 +92,16 @@ ENV-ASTRA/
 
 ## 7. Multi-Agent Orchestration Protocol (Active)
 
-- **Central Orchestrator:** Current thread (`T3 Code` orchestrating via `delegate_task`).
+- **Central Orchestrator:** Current thread (`T3 Code` running on Antigravity `gemini-4-hydrogen`, orchestrating via `delegate_task`).
 - **Agent 1 — ANTIGRAVITY (`antigravity`):** Lead Architect, Researcher, and Technical Reviewer (Phase 1 Analysis, Phase 5 Independent Review, complex debugging). Use `thinking_level: "high"` for architecture, research, debugging, and reviews.
-- **Agent 2 — OPENCODE (`opencode`):** Lead Developer and Implementation Engineer (Phase 3 Implementation, Phase 4 Validation, Phase 6 Fixes).
+- **Agent 2 — GITHUB COPILOT (`acpRegistry_github_copilot`):** Lead Developer and Implementation Engineer (Phase 3 Implementation, Phase 4 Validation, Phase 6 Fixes; replaces OpenCode). Target config: `model: "auto"`, `options: [{"id": "reasoning_effort", "value": "medium"}]` (with `mode` set appropriately for execution, e.g., agent/autopilot as needed).
 - **7-Phase Module Workflow:**
   1. Phase 1 — Analysis (Antigravity)
   2. Phase 2 — Plan Review (Orchestrator against `context.md` & stack)
-  3. Phase 3 — Implementation (OpenCode)
-  4. Phase 4 — Validation (OpenCode)
+  3. Phase 3 — Implementation (GitHub Copilot)
+  4. Phase 4 — Validation (GitHub Copilot)
   5. Phase 5 — Independent Review (Antigravity)
-  6. Phase 6 — Correction (OpenCode ↔ Antigravity)
+  6. Phase 6 — Correction (GitHub Copilot ↔ Antigravity)
   7. Phase 7 — Module Completion (Orchestrator report → wait for user approval)
 - **Safety:** Always include the 8-part handoff format, share the same `D:\Projects\ENV-ASTRA` workspace without simultaneous conflicting edits, enforce scope/stack boundaries, never skip verification, never commit/push without explicit approval, and never start the next module automatically.
 
@@ -109,9 +109,9 @@ ENV-ASTRA/
 
 ## 8. Mandatory Overall Quality Gate (Active)
 
-Mandatory after every module (following Antigravity review and OpenCode corrections):
+Mandatory after every module (following Antigravity review and GitHub Copilot corrections):
 1. **Independent Verification:** Orchestrator directly inspects changed files/configs, runs tests/validation commands, verifies functionality, checks terminal output, compares against requirements, and checks for unintended modifications.
-2. **Cross-Agent Review:** Final high-reasoning audit from Antigravity (`thinking_level: "high"`) + final summary/test results/files/limitations from OpenCode; reconcile any conflicts.
+2. **Cross-Agent Review:** Final high-reasoning audit from Antigravity (`thinking_level: "high"`) + final summary/test results/files/limitations from GitHub Copilot; reconcile any conflicts.
 3. **8-Category Scorecard (`PASS` / `CONDITIONAL PASS` / `FAIL`, no arbitrary numerical scores):** Requirement completeness, Architectural compliance, Implementation correctness, Code quality & maintainability, Test coverage & validation, Security & data integrity, Documentation, Scope compliance.
 4. **Defect Handling & Approval Rules:** Any critical/major defect blocks approval (`FAIL`). Minor documented limitations require explicit user approval (`CONDITIONAL PASS`). Never auto-advance to the next module.
 5. **Persistent Records:** Update `docs/DEVELOPMENT_LOG.md` and store one report per module under `docs/QUALITY_REPORTS/` (alongside `context.md`, `session.md`, `log.md`).

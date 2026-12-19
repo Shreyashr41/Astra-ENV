@@ -4,14 +4,14 @@
 
 - Relative path: `data/raw/nasa_smap_msl/labeled_anomalies.csv`
 - Format: CSV
-- Record count: 82
+- Record count: 82 rows covering 81 unique `chan_id`s (54 unique SMAP + 27 unique MSL, plus duplicate SMAP `P-2`)
 - Column count: 5
 - Column names: chan_id, spacecraft, anomaly_sequences, class, num_values
 - Dtypes: chan_id: str, spacecraft: str, anomaly_sequences: str, class: str, num_values: int64
 - Duplicate `P-2` rows: 2
-- Unlabeled channel `T-10`: present
-- Duplicate `P-2` rows must remain distinct: one SMAP row and one MSL row.
-- `T-10` is absent from `labeled_anomalies.csv` and is not a label-table row.
+- Unlabeled channel `T-10`: present (55 columns in `train/` and `test/`)
+- **Observed `P-2` truth:** both `P-2` rows have `spacecraft == SMAP` (line 19: spacecraft=SMAP, anomaly_sequences=[[5350, 6575]], class=[point], num_values=8209; line 53: spacecraft=SMAP, anomaly_sequences=[[5300, 6420]], class=[point], num_values=8209) and must be kept distinct rather than deduplicated by `chan_id`.
+- `train/` and `test/` contain 82 `.npy` files each (the 81 labeled `chan_id`s plus unlabeled `T-10`, which has 55 columns).
 - `class` values use unquoted/upstream textual forms such as `[contextual, contextual]`.
 
 ## All 164 telemetry `.npy` files
@@ -333,8 +333,8 @@
 ## Legacy extracted outputs
 
 - Legacy output directory: `data/raw/nasa_smap_msl/extracted/data/data/2018-05-19_15.00.10/`
-- Legacy/non-primary files observed: 411
-- This directory contains model `.h5` files and derived output artifacts; it is separate from the 164 source `train/test/*.npy` arrays.
+- Legacy/non-primary files observed: 247 (82 `.h5` models + 82 `smoothed_errors/*.npy` + 82 `y_hat/*.npy` + 1 `params.log`)
+- This directory contains model `.h5` files and derived output artifacts; it is separate from the 164 primary `train/test/*.npy` arrays.
 
 ## Caveats
 

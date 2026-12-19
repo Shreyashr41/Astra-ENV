@@ -58,6 +58,48 @@ class DatasetInventoryService:
         dataset_dir = self.settings.dataset_raw_dir(dataset_id)
         notes: list[str] = []
 
+        if dataset_id == DatasetId.ESA:
+            raw_downloads = (
+                sorted(
+                    p
+                    for p in dataset_dir.rglob("*")
+                    if p.is_file()
+                    and p.name != ".gitkeep"
+                    and not p.name.endswith(".tmp")
+                    and not p.name.endswith(".part.meta.json")
+                )
+                if dataset_dir.exists()
+                else []
+            )
+            raw_downloads = [p for p in raw_downloads if not p.name.endswith(".part")]
+            esa_local_dir = self.settings.resolved_esa_local_dir
+            if not raw_downloads and esa_local_dir is not None and esa_local_dir.is_dir():
+                all_paths = sorted(p for p in esa_local_dir.rglob("*") if p.is_file())
+                files = [
+                    LocalFileSummary(
+                        name=p.relative_to(esa_local_dir).as_posix(),
+                        relative_path=self._relative_to_root(p),
+                        size_bytes=p.stat().st_size,
+                        status=ArtifactStatus.DOWNLOADED,
+                    )
+                    for p in all_paths
+                ]
+                total_bytes = sum(f.size_bytes for f in files)
+                notes.append(
+                    "Using pre-extracted ESA Mission 1 from data/ESA-Mission1; "
+                    "Missions 2 & 3 excluded per user instruction."
+                )
+                return DatasetInventoryEntry(
+                    dataset_id=dataset_id,
+                    directory=self._relative_to_root(esa_local_dir),
+                    status=ArtifactStatus.PARTIAL,
+                    file_count=len(files),
+                    total_bytes=total_bytes,
+                    files=files,
+                    missing_expected_artifacts=["ESA-Mission2.zip", "ESA-Mission3.zip"],
+                    notes=notes,
+                )
+
         if not dataset_dir.exists():
             notes.append(f"Raw dataset directory does not exist yet: {dataset_dir}")
             return DatasetInventoryEntry(

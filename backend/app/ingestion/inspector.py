@@ -122,7 +122,6 @@ IDENTIFIER_NAMES = (
     "telecommand",
     "label_id",
     "channel_id",
-    "num_values",
 )
 LABEL_NAMES = (
     "anomaly",
@@ -134,8 +133,6 @@ LABEL_NAMES = (
     "dimensionality",
     "locality",
     "length",
-    "starttime",
-    "endtime",
     "anomaly_sequences",
 )
 METADATA_NAMES = (
@@ -148,9 +145,29 @@ METADATA_NAMES = (
     "priority",
     "num_values",
 )
-TELEMETRY_NAMES = (
-    "value",
-    "telemetry",
+ENGINEERED_FEATURE_NAMES = (
+    "duration",
+    "len",
+    "mean",
+    "var",
+    "std",
+    "kurtosis",
+    "skew",
+    "n_peaks",
+    "smooth10_n_peaks",
+    "smooth20_n_peaks",
+    "diff_peaks",
+    "diff2_peaks",
+    "diff_var",
+    "diff2_var",
+    "gaps_squared",
+    "len_weighted",
+    "var_div_duration",
+    "var_div_len",
+)
+ENGINEERED_FEATURE_TOKENS = (
+    "duration",
+    "len",
     "mean",
     "var",
     "std",
@@ -160,9 +177,11 @@ TELEMETRY_NAMES = (
     "smooth",
     "diff",
     "gap",
-    "duration",
-    "len",
     "weighted",
+)
+TELEMETRY_NAMES = (
+    "value",
+    "telemetry",
 )
 
 
@@ -170,16 +189,20 @@ def classify_column_role(name: str, dtype: str = "", values: Iterable[Any] | Non
     normalized = name.strip().lower().replace("-", "_").replace(" ", "_")
     if normalized.startswith("telecommand_"):
         return "telecommand_indicator"
-    if normalized.startswith("channel_"):
-        return "telemetry"
     if any(token == normalized or normalized.startswith(token) for token in TIMESTAMP_NAMES):
         return "timestamp"
     if normalized in IDENTIFIER_NAMES or normalized.endswith("_id"):
         return "identifier"
+    if normalized.startswith("channel_"):
+        return "telemetry"
     if normalized in LABEL_NAMES or normalized.startswith("anomaly") or normalized.endswith("_flag"):
         return "label"
     if normalized in METADATA_NAMES:
         return "metadata"
+    if normalized in ENGINEERED_FEATURE_NAMES or any(
+        token in normalized for token in ENGINEERED_FEATURE_TOKENS
+    ):
+        return "engineered_feature"
     if any(token in normalized for token in TELEMETRY_NAMES):
         return "telemetry"
     dtype_lower = dtype.lower()
@@ -190,7 +213,21 @@ def classify_column_role(name: str, dtype: str = "", values: Iterable[Any] | Non
     return "metadata"
 
 
-def inspect_csv(path: Path, chunksize: int = 50_000) -> CSVInspectionResult:
+def _normalize_count_key(value: Any) -> str:
+    if isinstance(value, (int, np.integer)):
+        return str(int(value))
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _inspect_csv_stream(
+    path: Path,
+    chunksize: int = 50_000,
+    root: Path | None = None,
+    count_columns: tuple[str, ...] = (),
+    crosstab_cols: tuple[str, str] | None = None,
+) -> tuple[CSVInspectionResult, dict[str, dict[str, int]], dict[str, int]]:
     path = path.resolve()
     null_counts: Counter[str] = Counter()
     dtypes: dict[str, str] = {}
@@ -200,6 +237,8 @@ def inspect_csv(path: Path, chunksize: int = 50_000) -> CSVInspectionResult:
     max_timestamp: str | None = None
     channels: set[str] = set()
     segments: set[int | str] = set()
+    col_value_counters: dict[str, Counter[str]] = {col: Counter() for col in count_columns}
+    crosstab_counter: Counter[str] = Counter()
 
     for chunk in pd.read_csv(path, chunksize=chunksize, encoding="utf-8-sig", low_memory=False):
         if not columns:
@@ -208,17 +247,15 @@ def inspect_csv(path: Path, chunksize: int = 50_000) -> CSVInspectionResult:
         row_count += len(chunk)
         for name in columns:
             null_counts[str(name)] += int(chunk[name].isna().sum())
-        for name in columns:
             role = classify_column_role(name, str(chunk[name].dtype))
             if role == "identifier" and name.lower() in ("channel", "chan_id"):
                 channels.update(str(value) for value in chunk[name].dropna().unique())
-            if role == "identifier" and name.lower() == "segment":
+            elif role == "identifier" and name.lower() == "segment":
                 segments.update(
                     int(value) if str(value).replace(".", "", 1).isdigit() and float(value).is_integer() else str(value)
                     for value in chunk[name].dropna().unique()
                 )
-        for name in columns:
-            if classify_column_role(name, str(chunk[name].dtype)) == "timestamp":
+            elif role == "timestamp":
                 parsed = pd.to_datetime(chunk[name], errors="coerce", utc=True)
                 if parsed.notna().any():
                     lo = parsed.min()
@@ -228,15 +265,24 @@ def inspect_csv(path: Path, chunksize: int = 50_000) -> CSVInspectionResult:
                     min_timestamp = lo_text if min_timestamp is None or lo_text < min_timestamp else min_timestamp
                     max_timestamp = hi_text if max_timestamp is None or hi_text > max_timestamp else max_timestamp
 
+        for col in count_columns:
+            if col in chunk:
+                for key, count in chunk[col].dropna().value_counts().items():
+                    col_value_counters[col][_normalize_count_key(key)] += int(count)
+
+        if crosstab_cols is not None:
+            col_a, col_b = crosstab_cols
+            if col_a in chunk and col_b in chunk:
+                grouped = chunk.dropna(subset=[col_a, col_b]).groupby([col_a, col_b]).size()
+                for (val_a, val_b), count in grouped.items():
+                    key = f"{col_a}_{_normalize_count_key(val_a)}_{col_b}_{_normalize_count_key(val_b)}"
+                    crosstab_counter[key] += int(count)
+
     roles = {name: classify_column_role(name, dtypes.get(name, "")) for name in columns}
-    try:
-        root = path.parent
-        relative = _relative_path(path, root)
-    except Exception:
-        relative = path.as_posix()
-    return CSVInspectionResult(
+    rel_path = _relative_path(path, root) if root is not None else path.as_posix()
+    result = CSVInspectionResult(
         path=str(path),
-        relative_path=_relative_path(path, path.parents[len(path.parents) - 1]),
+        relative_path=rel_path,
         column_count=len(columns),
         columns=columns,
         dtypes=dtypes,
@@ -248,16 +294,28 @@ def inspect_csv(path: Path, chunksize: int = 50_000) -> CSVInspectionResult:
         distinct_channels=sorted(channels),
         distinct_segments=sorted(segments, key=lambda value: str(value)),
     )
+    counts_dict = {
+        col: {k: int(v) for k, v in sorted(counter.items())}
+        for col, counter in col_value_counters.items()
+    }
+    crosstab_dict = {k: int(v) for k, v in sorted(crosstab_counter.items())}
+    return result, counts_dict, crosstab_dict
 
 
-def inspect_parquet(path: Path) -> ParquetInspectionResult:
+def inspect_csv(path: Path, chunksize: int = 50_000, root: Path | None = None) -> CSVInspectionResult:
+    result, _, _ = _inspect_csv_stream(path, chunksize=chunksize, root=root)
+    return result
+
+
+def inspect_parquet(path: Path, root: Path | None = None) -> ParquetInspectionResult:
     path = path.resolve()
     parquet_file = pq.ParquetFile(path)
     schema = parquet_file.schema_arrow
     dtypes = {field.name: str(field.type) for field in schema}
+    rel_path = _relative_path(path, root) if root is not None else path.as_posix()
     return ParquetInspectionResult(
         path=str(path),
-        relative_path=path.as_posix(),
+        relative_path=rel_path,
         num_rows=int(parquet_file.metadata.num_rows),
         num_row_groups=int(parquet_file.num_row_groups),
         column_names=list(schema.names),
@@ -266,12 +324,32 @@ def inspect_parquet(path: Path) -> ParquetInspectionResult:
     )
 
 
-def inspect_json(path: Path, max_bytes: int = 64 * 1024 * 1024) -> JSONInspectionResult:
+def inspect_json(
+    path: Path,
+    max_bytes: int = 64 * 1024 * 1024,
+    root: Path | None = None,
+) -> JSONInspectionResult:
     path = path.resolve()
     size = path.stat().st_size
     truncated = size > max_bytes
+    rel_path = _relative_path(path, root) if root is not None else path.as_posix()
     with path.open("rb") as handle:
-        payload = json.loads(handle.read(max_bytes).decode("utf-8-sig")) if truncated else json.load(handle)
+        if truncated:
+            raw_text = handle.read(max_bytes).decode("utf-8-sig", errors="replace")
+            try:
+                payload = json.loads(raw_text)
+            except json.JSONDecodeError:
+                return JSONInspectionResult(
+                    path=str(path),
+                    relative_path=rel_path,
+                    top_level_type="truncated_partial",
+                    top_level_keys=[],
+                    nested_key_types={},
+                    record_count=None,
+                    truncated=True,
+                )
+        else:
+            payload = json.loads(handle.read().decode("utf-8-sig"))
 
     if isinstance(payload, dict):
         top_type = "object"
@@ -296,7 +374,7 @@ def inspect_json(path: Path, max_bytes: int = 64 * 1024 * 1024) -> JSONInspectio
 
     return JSONInspectionResult(
         path=str(path),
-        relative_path=path.as_posix(),
+        relative_path=rel_path,
         top_level_type=top_type,
         top_level_keys=keys,
         nested_key_types=nested,
@@ -305,7 +383,7 @@ def inspect_json(path: Path, max_bytes: int = 64 * 1024 * 1024) -> JSONInspectio
     )
 
 
-def inspect_npy_header(path: Path) -> NumpyHeaderResult:
+def inspect_npy_header(path: Path, root: Path | None = None) -> NumpyHeaderResult:
     path = path.resolve()
     with path.open("rb") as handle:
         version = np.lib.format.read_magic(handle)
@@ -322,9 +400,10 @@ def inspect_npy_header(path: Path) -> NumpyHeaderResult:
     shape_tuple = tuple(int(value) for value in shape)
     row_count = shape_tuple[0] if shape_tuple else None
     column_count = shape_tuple[1] if len(shape_tuple) >= 2 else None
+    rel_path = _relative_path(path, root) if root is not None else path.as_posix()
     return NumpyHeaderResult(
         path=str(path),
-        relative_path=path.as_posix(),
+        relative_path=rel_path,
         shape=shape_tuple,
         dtype=str(dtype),
         row_count=row_count,
@@ -333,7 +412,11 @@ def inspect_npy_header(path: Path) -> NumpyHeaderResult:
     )
 
 
-def inspect_labeled_anomalies(path: Path, dataset_root: Path | None = None) -> NumpyLabelInspection:
+def inspect_labeled_anomalies(
+    path: Path,
+    dataset_root: Path | None = None,
+    root: Path | None = None,
+) -> NumpyLabelInspection:
     path = path.resolve()
     frame = pd.read_csv(path)
     duplicates = Counter(str(value) for value in frame["chan_id"].dropna()) if "chan_id" in frame else Counter()
@@ -345,12 +428,13 @@ def inspect_labeled_anomalies(path: Path, dataset_root: Path | None = None) -> N
         for split in ("train", "test"):
             split_dir = dataset_root / split
             if split_dir.is_dir():
-                found_ids.update(path.stem for path in split_dir.glob("*.npy"))
+                found_ids.update(npy_path.stem for npy_path in split_dir.glob("*.npy"))
         unlabeled = sorted(found_ids - labeled_ids)
 
+    rel_path = _relative_path(path, root) if root is not None else path.as_posix()
     return NumpyLabelInspection(
         path=str(path),
-        relative_path=path.as_posix(),
+        relative_path=rel_path,
         record_count=len(frame),
         column_count=len(frame.columns),
         columns=list(frame.columns),
@@ -373,12 +457,19 @@ def _verify_pickle_payload(payload: bytes) -> None:
         raise ValueError("Pickle payload has no STOP opcode")
 
 
-def inspect_zipped_dataframe(archive_path: Path, max_member_bytes: int = 512 * 1024 * 1024) -> ZippedDataFrameResult:
+def inspect_zipped_dataframe(
+    archive_path: Path,
+    max_member_bytes: int = 512 * 1024 * 1024,
+    root: Path | None = None,
+) -> ZippedDataFrameResult:
     archive_path = archive_path.resolve()
     with zipfile.ZipFile(archive_path, "r") as zf:
         members = zf.infolist()
         unsafe: list[str] = []
         for member in members:
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                unsafe.append(member.filename)
+                continue
             try:
                 validate_archive_member_path(member.filename, archive_path.parent)
             except UnsafeArchivePathError:
@@ -395,8 +486,8 @@ def inspect_zipped_dataframe(archive_path: Path, max_member_bytes: int = 512 * 1
             if member.file_size > max_member_bytes:
                 continue
             with zf.open(member, "r") as handle:
-                payload = handle.read()
-            if not payload:
+                payload = handle.read(max_member_bytes + 1)
+            if not payload or len(payload) > max_member_bytes:
                 continue
             try:
                 _verify_pickle_payload(payload)
@@ -426,9 +517,10 @@ def inspect_zipped_dataframe(archive_path: Path, max_member_bytes: int = 512 * 1
         str(name) for name in frame.select_dtypes(include=["object", "category", "string", "bool"]).columns
     ]
     roles = {str(name): classify_column_role(str(name), str(frame[name].dtype)) for name in frame.columns}
+    rel_path = _relative_path(archive_path, root) if root is not None else archive_path.as_posix()
     result = ZippedDataFrameResult(
         archive_path=str(archive_path),
-        relative_path=archive_path.as_posix(),
+        relative_path=rel_path,
         member_count=len(members),
         sample_members=sample_members,
         columns=[str(name) for name in frame.columns],
@@ -451,81 +543,85 @@ def inspect_zipped_dataframe(archive_path: Path, max_member_bytes: int = 512 * 1
     return result
 
 
-def inspect_ops_sat_ad(root: Path) -> dict[str, Any]:
+def inspect_ops_sat_ad(root: Path, project_root: Path | None = None) -> dict[str, Any]:
     root = root.resolve()
+    rel_root = project_root.resolve() if project_root is not None else root
     segments_path = root / "segments.csv"
     dataset_path = root / "dataset.csv"
-    segments = inspect_csv(segments_path) if segments_path.is_file() else None
-    dataset = inspect_csv(dataset_path) if dataset_path.is_file() else None
 
+    segments: CSVInspectionResult | None = None
     sampling_rates: list[str] = []
+    segment_sampling_counts: dict[str, int] = {}
+    segment_label_counts: dict[str, int] = {}
     channels: list[str] = []
-    segments_ids: list[int | str] = []
+    distinct_segment_count = 0
     train_counts: dict[str, int] = {}
     anomaly_counts: dict[str, int] = {}
-    dataset_train_count: int | None = None
-    dataset_anomaly_count: int | None = None
     if segments_path.is_file():
-        train = Counter()
-        anomaly = Counter()
-        channel_set: set[str] = set()
-        segment_set: set[int | str] = set()
-        sampling_set: set[str] = set()
-        for chunk in pd.read_csv(segments_path, chunksize=50_000, low_memory=False):
-            if "channel" in chunk:
-                channel_set.update(str(value) for value in chunk["channel"].dropna().unique())
-            if "segment" in chunk:
-                segment_set.update(
-                    int(value) if str(value).replace(".", "", 1).isdigit() and float(value).is_integer() else str(value)
-                    for value in chunk["segment"].dropna().unique()
-                )
-            if "sampling" in chunk:
-                sampling_set.update(str(value) for value in chunk["sampling"].dropna().unique())
-            if "train" in chunk:
-                train.update(chunk["train"].value_counts().to_dict())
-            if "anomaly" in chunk:
-                anomaly.update(chunk["anomaly"].value_counts().to_dict())
-        channels = sorted(channel_set)
-        segments_ids = sorted(segment_set, key=lambda value: str(value))
-        sampling_rates = sorted(sampling_set)
-        train_counts = {str(key): int(value) for key, value in sorted(train.items())}
-        anomaly_counts = {str(key): int(value) for key, value in sorted(anomaly.items())}
+        segments, seg_counts, _ = _inspect_csv_stream(
+            segments_path,
+            root=rel_root,
+            count_columns=("sampling", "train", "anomaly", "label"),
+        )
+        channels = segments.distinct_channels
+        distinct_segment_count = len(segments.distinct_segments)
+        segment_sampling_counts = seg_counts.get("sampling", {})
+        sampling_rates = sorted(segment_sampling_counts.keys())
+        segment_label_counts = seg_counts.get("label", {})
+        train_counts = seg_counts.get("train", {})
+        anomaly_counts = seg_counts.get("anomaly", {})
+
+    dataset: CSVInspectionResult | None = None
+    dataset_sampling_rates: dict[str, int] = {}
+    dataset_split_counts: dict[str, Any] = {
+        "train": {},
+        "anomaly": {},
+        "crosstab": {},
+    }
     if dataset_path.is_file():
-        train = 0
-        anomaly = 0
-        for chunk in pd.read_csv(dataset_path, chunksize=50_000, low_memory=False):
-            if "train" in chunk:
-                train += int(chunk["train"].sum())
-            if "anomaly" in chunk:
-                anomaly += int(chunk["anomaly"].sum())
-        dataset_train_count = train
-        dataset_anomaly_count = anomaly
+        dataset, ds_counts, ds_crosstab = _inspect_csv_stream(
+            dataset_path,
+            root=rel_root,
+            count_columns=("sampling", "train", "anomaly"),
+            crosstab_cols=("train", "anomaly"),
+        )
+        dataset_sampling_rates = ds_counts.get("sampling", {})
+        dataset_split_counts = {
+            "train": ds_counts.get("train", {}),
+            "anomaly": ds_counts.get("anomaly", {}),
+            "crosstab": ds_crosstab,
+        }
 
     return {
         "segments": segments.model_dump(mode="json") if segments else None,
         "dataset": dataset.model_dump(mode="json") if dataset else None,
         "verified_channels": channels,
-        "distinct_segment_count": len(segments_ids),
+        "distinct_segment_count": distinct_segment_count,
         "sampling_rates": sampling_rates,
+        "segment_sampling_counts": segment_sampling_counts,
+        "segment_label_counts": segment_label_counts,
         "segment_row_split_counts": {
             "train": train_counts,
             "anomaly": anomaly_counts,
         },
-        "dataset_split_counts": {
-            "train": dataset_train_count,
-            "anomaly": dataset_anomaly_count,
-        },
+        "dataset_sampling_rates": dataset_sampling_rates,
+        "dataset_split_counts": dataset_split_counts,
     }
 
 
-def inspect_nasa_smap_msl(root: Path) -> dict[str, Any]:
+def inspect_nasa_smap_msl(root: Path, project_root: Path | None = None) -> dict[str, Any]:
     root = root.resolve()
+    rel_root = project_root.resolve() if project_root is not None else root
     extracted = root / "extracted"
     labels_path = root / "labeled_anomalies.csv"
     if not labels_path.is_file():
         labels_path = extracted / "labeled_anomalies.csv"
     source_data_root = extracted / "data" / "data"
-    labels = inspect_labeled_anomalies(labels_path, source_data_root) if labels_path.is_file() else None
+    labels = (
+        inspect_labeled_anomalies(labels_path, source_data_root, root=rel_root)
+        if labels_path.is_file()
+        else None
+    )
 
     npy_files: list[dict[str, Any]] = []
     split_dirs: list[tuple[str, Path]] = []
@@ -535,14 +631,14 @@ def inspect_nasa_smap_msl(root: Path) -> dict[str, Any]:
             split_dirs.append((split, split_root))
     for split, split_root in split_dirs:
         for npy_path in sorted(split_root.glob("*.npy")):
-            header = inspect_npy_header(npy_path)
+            header = inspect_npy_header(npy_path, root=rel_root)
             item = header.model_dump(mode="json")
             item["split"] = split
             npy_files.append(item)
 
-    legacy_root = extracted / "data" / "data"
+    legacy_root = extracted / "data" / "data" / "2018-05-19_15.00.10"
     legacy_files = (
-        [str(path.resolve().relative_to(root.resolve()).as_posix()) for path in sorted(legacy_root.rglob("*")) if path.is_file()]
+        [_relative_path(path, rel_root) for path in sorted(legacy_root.rglob("*")) if path.is_file()]
         if legacy_root.is_dir()
         else []
     )
@@ -554,11 +650,12 @@ def inspect_nasa_smap_msl(root: Path) -> dict[str, Any]:
     }
 
 
-def inspect_esa_mission1(root: Path) -> dict[str, Any]:
+def inspect_esa_mission1(root: Path, project_root: Path | None = None) -> dict[str, Any]:
     root = root.resolve()
+    rel_root = project_root.resolve() if project_root is not None else root
     root_csv_names = ("channels.csv", "labels.csv", "anomaly_types.csv", "telecommands.csv")
     root_csvs = {
-        name: inspect_csv(root / name).model_dump(mode="json")
+        name: inspect_csv(root / name, root=rel_root).model_dump(mode="json")
         for name in root_csv_names
         if (root / name).is_file()
     }
@@ -569,14 +666,16 @@ def inspect_esa_mission1(root: Path) -> dict[str, Any]:
         for archive_path in sorted(channels_dir.glob("*.zip")):
             started = time.perf_counter()
             try:
-                inspection = inspect_zipped_dataframe(archive_path)
+                inspection = inspect_zipped_dataframe(archive_path, root=rel_root)
                 item = inspection.model_dump(mode="json")
                 item["inspection_seconds"] = round(time.perf_counter() - started, 6)
                 item["error"] = None
+            except UnsafeArchivePathError:
+                raise
             except Exception as exc:
                 item = {
                     "archive_path": str(archive_path),
-                    "relative_path": _relative_path(archive_path, root),
+                    "relative_path": _relative_path(archive_path, rel_root),
                     "inspection_seconds": round(time.perf_counter() - started, 6),
                     "error": f"{type(exc).__name__}: {exc}",
                 }
@@ -590,11 +689,18 @@ def inspect_esa_mission1(root: Path) -> dict[str, Any]:
         for archive_path in sorted(telecommands_dir.glob("*.zip")):
             started = time.perf_counter()
             try:
-                inspection = inspect_zipped_dataframe(archive_path)
-                schema_signature = json.dumps(inspection.dtypes, sort_keys=True)
+                inspection = inspect_zipped_dataframe(archive_path, root=rel_root)
+                schema_signature = json.dumps(
+                    {
+                        "dtypes": sorted(inspection.dtypes.values()),
+                        "index_type": inspection.index_type,
+                        "index_tz": inspection.index_tz,
+                    },
+                    sort_keys=True,
+                )
                 telecommand_schema_set.add(schema_signature)
                 item = {
-                    "relative_path": _relative_path(archive_path, root),
+                    "relative_path": _relative_path(archive_path, rel_root),
                     "member_count": inspection.member_count,
                     "row_count": inspection.row_count,
                     "columns": inspection.columns,
@@ -602,9 +708,11 @@ def inspect_esa_mission1(root: Path) -> dict[str, Any]:
                     "inspection_seconds": round(time.perf_counter() - started, 6),
                     "error": None,
                 }
+            except UnsafeArchivePathError:
+                raise
             except Exception as exc:
                 item = {
-                    "relative_path": _relative_path(archive_path, root),
+                    "relative_path": _relative_path(archive_path, rel_root),
                     "member_count": 0,
                     "row_count": None,
                     "columns": [],
@@ -628,13 +736,13 @@ def inspect_esa_mission1(root: Path) -> dict[str, Any]:
 def inspect_all_datasets(project_root: Path) -> dict[str, Any]:
     project_root = project_root.resolve()
     return {
-        "esa": inspect_esa_mission1(project_root / "data" / "ESA-Mission1")
+        "esa": inspect_esa_mission1(project_root / "data" / "ESA-Mission1", project_root=project_root)
         if (project_root / "data" / "ESA-Mission1").is_dir()
         else None,
-        "ops_sat_ad": inspect_ops_sat_ad(project_root / "data" / "raw" / "ops_sat_ad")
+        "ops_sat_ad": inspect_ops_sat_ad(project_root / "data" / "raw" / "ops_sat_ad", project_root=project_root)
         if (project_root / "data" / "raw" / "ops_sat_ad").is_dir()
         else None,
-        "nasa_smap_msl": inspect_nasa_smap_msl(project_root / "data" / "raw" / "nasa_smap_msl")
+        "nasa_smap_msl": inspect_nasa_smap_msl(project_root / "data" / "raw" / "nasa_smap_msl", project_root=project_root)
         if (project_root / "data" / "raw" / "nasa_smap_msl").is_dir()
         else None,
     }

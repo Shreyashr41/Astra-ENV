@@ -214,6 +214,18 @@ class ManifestManager:
             self._recompute_entry_status(entry)
             if inv_entry.partial_count > 0 and entry.status == ArtifactStatus.NOT_DOWNLOADED:
                 entry.status = ArtifactStatus.PARTIAL
+            if (
+                dataset_id == DatasetId.ESA
+                and inv_entry.directory.endswith("data/ESA-Mission1")
+            ):
+                entry.status = ArtifactStatus.PARTIAL
+                entry.downloaded_bytes = inv_entry.total_bytes
+                exclusion_note = (
+                    "Using pre-extracted ESA Mission 1; Missions 2 & 3 excluded "
+                    "per user instruction."
+                )
+                if exclusion_note not in entry.notes:
+                    entry.notes.append(exclusion_note)
             entry.last_updated_at = utc_now()
         return manifest
 
@@ -301,8 +313,13 @@ class ManifestManager:
                             ver="yes" if art.verified else "no",
                         )
                     )
-            else:
+            elif entry.status == ArtifactStatus.NOT_DOWNLOADED:
                 lines.append("_No artifacts downloaded or recorded yet (`not_downloaded`)._")
+            else:
+                suffix = f" ({'; '.join(entry.notes)})" if entry.notes else ""
+                lines.append(
+                    f"_Pre-extracted local dataset recorded (status: `{entry.status.value}`; no remote download artifacts recorded)._{suffix}"
+                )
 
         lines.append("")
         return "\n".join(lines)
