@@ -7,9 +7,19 @@ from typing import Any
 
 import httpx
 
-from app.ingestion.config import IngestionSettings, get_acquisition_logger
-from app.ingestion.models import DiscoveryError
-from app.ingestion.sources.base import HTMLMetadataParser, probe_download_headers
+from app.ingestion.config import (
+    IngestionSettings,
+    get_acquisition_logger,
+    suppress_httpx_info_logging,
+)
+from app.ingestion.models import DiscoveryError, RateLimitError
+from app.ingestion.sources.base import (
+    HTMLMetadataParser,
+    InsecureUrlDiscoveryError,
+    make_https_request_hook,
+    probe_download_headers,
+    request_with_retry,
+)
 
 
 class GitHubSourceAdapter:
@@ -26,12 +36,14 @@ class GitHubSourceAdapter:
         logger: logging.Logger | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
+        suppress_httpx_info_logging()
         self.settings = settings or IngestionSettings()
         self._owns_client = client is None
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(**self.settings.http_timeout()),
             headers={"User-Agent": self.settings.user_agent},
             follow_redirects=True,
+            event_hooks={"request": [make_https_request_hook(error_cls=InsecureUrlDiscoveryError)]},
         )
         self.logger = logger or get_acquisition_logger()
         self._sleep = sleep_fn
@@ -46,6 +58,26 @@ class GitHubSourceAdapter:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
+    def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str] | None = None,
+        params: dict[str, Any] | None = None,
+        follow_redirects: bool = True,
+    ) -> httpx.Response:
+        return request_with_retry(
+            self.client,
+            method,
+            url,
+            settings=self.settings,
+            logger=self.logger,
+            sleep_fn=self._sleep,
+            headers=headers,
+            params=params,
+            follow_redirects=follow_redirects,
+        )
+
     @classmethod
     def raw_file_url(cls, owner: str, repo: str, branch: str, path: str) -> str:
         clean_path = path.lstrip("/")
@@ -53,7 +85,7 @@ class GitHubSourceAdapter:
 
     def fetch_raw_text(self, owner: str, repo: str, branch: str, path: str) -> str:
         url = self.raw_file_url(owner, repo, branch, path)
-        resp = self.client.get(url, headers={"Accept-Encoding": "identity"}, follow_redirects=True)
+        resp = self._request_with_retry("GET", url, headers={"Accept-Encoding": "identity"})
         if resp.status_code != 200:
             raise DiscoveryError(f"Failed to fetch raw GitHub file {url}: HTTP {resp.status_code}")
         return resp.text
@@ -66,7 +98,7 @@ class GitHubSourceAdapter:
 
     def scrape_repo_html(self, owner: str, repo: str) -> dict[str, Any]:
         html_url = self.HTML_REPO_TEMPLATE.format(owner=owner, repo=repo)
-        resp = self.client.get(html_url, follow_redirects=True)
+        resp = self._request_with_retry("GET", html_url)
         if resp.status_code != 200:
             raise DiscoveryError(f"Failed to fetch GitHub HTML page {html_url}: HTTP {resp.status_code}")
 
@@ -102,7 +134,7 @@ class GitHubSourceAdapter:
                 headers["Authorization"] = f"Bearer {self.settings.github_token}"
 
             try:
-                resp = self.client.get(api_url, headers=headers, follow_redirects=True)
+                resp = self._request_with_retry("GET", api_url, headers=headers)
                 if resp.status_code == 200:
                     data = resp.json()
                     license_info = data.get("license") or {}
@@ -129,7 +161,9 @@ class GitHubSourceAdapter:
                         owner,
                         repo,
                     )
-            except (httpx.HTTPError, ValueError) as exc:
+            except InsecureUrlDiscoveryError:
+                raise
+            except (DiscoveryError, RateLimitError, httpx.HTTPError, ValueError) as exc:
                 self.logger.warning(
                     "GitHub API error for %s/%s (%s); falling back to HTML metadata parser.",
                     owner,

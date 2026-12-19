@@ -34,3 +34,15 @@ Chronological record of milestones, environment findings, changes made, and veri
 - **Changes:** Added [context.md](context.md), [session.md](session.md), and [log.md](log.md) at repository root, plus [docs/DEVELOPMENT_LOG.md](docs/DEVELOPMENT_LOG.md) and [docs/QUALITY_REPORTS/module-02-workspace-setup.md](docs/QUALITY_REPORTS/module-02-workspace-setup.md).
 - **Orchestration Protocol Activated:** Verified `orchestrator_capabilities` — both `antigravity` (`gemini-4-hydrogen` with `thinking_level: high` available, `gemini-helium`) and `opencode` (`canRunChildTask: true`, `canRunCrossProviderChildTask: true`) are enabled for 7-phase module delegation.
 - **Quality Gate Activated:** Mandatory 8-category scorecard, cross-agent reconciliation, independent orchestrator verification, and per-module quality reports enforced from Module 3 onward. Ready for next module approval.
+
+### Module 3 — Automated Dataset Acquisition Pipeline
+- **Research & Architecture (Phase 1 & 2):**
+  - Verified live acquisition sources for ESA-ADB (Zenodo `12528696`, `10.81 GiB`), OPS-SAT-AD (Zenodo `12588359`, `18.48 MB` / `17.62 MiB`), and NASA SMAP/MSL (Kaggle mirror `patrickfleith/nasa-anomaly-detection-dataset-smap-msl` + `khundman/telemanom` raw `labeled_anomalies.csv` preserving duplicate `P-2` rows).
+- **Implementation, Review & Corrections (Phase 3–6):**
+  - OpenCode hit free usage limits on both `deepseek-v4.1-flash-free` and `big-pickle`; user authorized Antigravity (`gemini-4-hydrogen`) for implementation/fixes, reviewed and audited by a fresh Antigravity (`thinking_level: high`) instance.
+  - Added `backend/app/ingestion/` (`config.py`, `models.py`, `integrity.py`, `downloader.py`, `manifest.py`, `inventory.py`, `sources/{base,zenodo,github,nasa}.py`), `scripts/{discover_datasets,download_dataset,verify_datasets,generate_inventory}.py`, `backend/tests/ingestion/` (`31` tests), `data/dataset_manifest.{json,md}`, and `data/raw/*/.gitkeep`.
+  - Resolved all 3 Major + 6 Minor Phase 5 defects (runtime HTTPS/redirect downgrade blocking, `REMOTE_ONLY` completeness tracking, relative-path keying for extracted archives, custom-logger suppression, retry/error wrapping, partial-batch persistence).
+- **Validation & Quality Gate (Phase 7):**
+  - `pip check` clean; `pytest -v` → `32 passed, 1 warning`; live `discover_datasets.py --dataset ops_sat_ad`, `download_dataset.py --dataset esa --dry-run`, `verify_datasets.py --dataset all`, and `generate_inventory.py --json` all passed with `data/raw/` kept empty (`.gitkeep` only).
+  - Quality report recorded at [docs/QUALITY_REPORTS/module-03-dataset-acquisition.md](docs/QUALITY_REPORTS/module-03-dataset-acquisition.md) (`CONDITIONAL PASS`).
+

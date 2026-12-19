@@ -8,16 +8,18 @@ from typing import Any
 
 import httpx
 
-from app.ingestion.config import DATASET_SPECS, IngestionSettings
+from app.ingestion.config import DATASET_SPECS, IngestionSettings, validate_https_url
 from app.ingestion.models import (
     DatasetDiscoveryResult,
     DatasetId,
     DiscoveryError,
+    RateLimitError,
     RemoteArtifact,
 )
 from app.ingestion.sources.base import (
     DatasetSourceAdapter,
     HTMLMetadataParser,
+    InsecureUrlDiscoveryError,
     probe_download_headers,
 )
 from app.ingestion.sources.github import GitHubSourceAdapter
@@ -85,6 +87,7 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
         branch = self.spec.github_branch or "master"
 
         raw_labels_url = GitHubSourceAdapter.raw_file_url(owner, repo, branch, "labeled_anomalies.csv")
+        validate_https_url(raw_labels_url, error_cls=InsecureUrlDiscoveryError)
         expected_bytes: int | None = None
         etag: str | None = None
         try:
@@ -92,6 +95,8 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
             if 200 <= int(probe.get("status_code", 0)) < 300:
                 expected_bytes = probe.get("content_length")
                 etag = probe.get("etag")
+        except InsecureUrlDiscoveryError:
+            raise
         except httpx.HTTPError as exc:
             notes.append(f"Could not probe raw GitHub labeled_anomalies.csv headers ({exc}); proceeding with URL.")
 
@@ -100,7 +105,9 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
             license_txt = self.github.fetch_raw_text(owner, repo, branch, "LICENSE.txt")
             if license_txt.strip():
                 license_text_snippet = license_txt.strip().splitlines()[0].strip()
-        except (DiscoveryError, httpx.HTTPError):
+        except InsecureUrlDiscoveryError:
+            raise
+        except (DiscoveryError, RateLimitError, httpx.HTTPError):
             pass
 
         artifact = RemoteArtifact(
@@ -158,6 +165,7 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
             page_token = next_token
 
         download_url = self.KAGGLE_DOWNLOAD_TEMPLATE.format(owner=owner, dataset=dataset)
+        validate_https_url(download_url, error_cls=InsecureUrlDiscoveryError)
         zip_expected_bytes: int | None = None
         zip_etag: str | None = None
         probe_method: str | None = None
@@ -168,6 +176,8 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
                 zip_expected_bytes = probe.get("content_length")
                 zip_etag = probe.get("etag")
                 probe_method = probe.get("probe_method")
+        except InsecureUrlDiscoveryError:
+            raise
         except httpx.HTTPError:
             pass
 
@@ -208,6 +218,7 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
             raise DiscoveryError("Kaggle HTML fallback found neither Dataset JSON-LD nor page title")
 
         download_url = self.KAGGLE_DOWNLOAD_TEMPLATE.format(owner=owner, dataset=dataset)
+        validate_https_url(download_url, error_cls=InsecureUrlDiscoveryError)
         zip_expected_bytes: int | None = None
         distribution = dataset_ld.get("distribution")
         if isinstance(distribution, list) and distribution:
@@ -234,6 +245,7 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
         }
 
     def discover(self) -> DatasetDiscoveryResult:
+        validate_https_url(self.spec.source_url, error_cls=InsecureUrlDiscoveryError)
         notes = list(self.spec.default_notes)
         labels_artifact, license_snippet = self._discover_github_labels(notes)
         if license_snippet:
@@ -244,7 +256,9 @@ class NasaTelemanomSourceAdapter(DatasetSourceAdapter):
 
         try:
             kaggle_info = self._discover_kaggle_api(kaggle_owner, kaggle_dataset)
-        except (DiscoveryError, httpx.HTTPError) as exc:
+        except InsecureUrlDiscoveryError:
+            raise
+        except (DiscoveryError, RateLimitError, httpx.HTTPError) as exc:
             notes.append(f"Kaggle API discovery failed ({exc}); falling back to Kaggle HTML JSON-LD parser.")
             kaggle_info = self._discover_kaggle_html_fallback(kaggle_owner, kaggle_dataset)
 

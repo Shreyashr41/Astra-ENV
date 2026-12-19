@@ -14,7 +14,13 @@ from typing import Any
 
 import httpx
 
-from app.ingestion.config import IngestionSettings, get_acquisition_logger, redact_url
+from app.ingestion.config import (
+    IngestionSettings,
+    get_acquisition_logger,
+    redact_url,
+    suppress_httpx_info_logging,
+    validate_https_url,
+)
 from app.ingestion.integrity import validate_archive_member_path, verify_file_integrity
 from app.ingestion.models import (
     ArtifactStatus,
@@ -27,7 +33,13 @@ from app.ingestion.models import (
     ResumeMismatchError,
     utc_now,
 )
-from app.ingestion.sources.base import parse_content_range_total, parse_retry_after
+from app.ingestion.sources.base import (
+    enforce_https_redirects,
+    make_https_request_hook,
+    parse_content_range_total,
+    parse_retry_after,
+    validate_response_https,
+)
 
 _RANGE_RESP_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+|\*)$", re.IGNORECASE)
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
@@ -44,12 +56,14 @@ class StreamingDownloader:
         sleep_fn: Callable[[float], None] = time.sleep,
         disk_usage_fn: Callable[[Path], Any] = shutil.disk_usage,
     ) -> None:
+        suppress_httpx_info_logging()
         self.settings = settings or IngestionSettings()
         self._owns_client = client is None
         self.client = client or httpx.Client(
             timeout=httpx.Timeout(**self.settings.http_timeout()),
             headers={"User-Agent": self.settings.user_agent},
             follow_redirects=True,
+            event_hooks={"request": [make_https_request_hook(error_cls=DownloadError)]},
         )
         self.logger = logger or get_acquisition_logger()
         self._sleep = sleep_fn
@@ -163,6 +177,7 @@ class StreamingDownloader:
         dest_dir: Path,
         force: bool = False,
     ) -> DownloadedArtifactRecord:
+        validate_https_url(artifact.download_url, error_cls=DownloadError)
         dest_dir.mkdir(parents=True, exist_ok=True)
         final_path = validate_archive_member_path(artifact.name, dest_dir)
         final_path.parent.mkdir(parents=True, exist_ok=True)
@@ -269,183 +284,185 @@ class StreamingDownloader:
                 req_headers["Range"] = f"bytes={resume_offset}-"
 
             try:
-                with self.client.stream(
-                    "GET",
-                    artifact.download_url,
-                    headers=req_headers,
-                    follow_redirects=True,
-                ) as response:
-                    status = response.status_code
-                    redacted_final_url = redact_url(str(response.url))
+                with enforce_https_redirects(self.client, error_cls=DownloadError):
+                    with self.client.stream(
+                        "GET",
+                        artifact.download_url,
+                        headers=req_headers,
+                        follow_redirects=True,
+                    ) as response:
+                        validate_response_https(response, error_cls=DownloadError)
+                        status = response.status_code
+                        redacted_final_url = redact_url(str(response.url))
 
-                    if status == 429:
-                        retry_after = parse_retry_after(response.headers.get("Retry-After"))
-                        if attempt >= self.settings.max_retries:
-                            raise RateLimitError(
-                                f"Rate limited (HTTP 429) downloading {artifact.name} from {safe_url}",
-                                retry_after=retry_after,
-                            )
-                        delay = self._backoff_delay(attempt, retry_after=retry_after)
-                        self.logger.warning(
-                            "HTTP 429 downloading %s from %s (attempt %d/%d); sleeping %.2fs",
-                            artifact.name,
-                            safe_url,
-                            attempt + 1,
-                            self.settings.max_retries + 1,
-                            delay,
-                        )
-                        attempt += 1
-                        self._sleep(delay)
-                        continue
-
-                    if status in _RETRYABLE_STATUS_CODES:
-                        if attempt >= self.settings.max_retries:
-                            raise DownloadError(
-                                f"HTTP {status} downloading {artifact.name} from {safe_url} after retries"
-                            )
-                        delay = self._backoff_delay(attempt)
-                        self.logger.warning(
-                            "HTTP %d downloading %s from %s (attempt %d/%d); retrying in %.2fs",
-                            status,
-                            artifact.name,
-                            safe_url,
-                            attempt + 1,
-                            self.settings.max_retries + 1,
-                            delay,
-                        )
-                        attempt += 1
-                        self._sleep(delay)
-                        continue
-
-                    if status == 416:
-                        total_from_range = parse_content_range_total(response.headers.get("Content-Range"))
-                        expected_total = artifact.expected_bytes or total_from_range
-                        if part_path.is_file() and expected_total is not None and resume_offset == expected_total:
-                            self.logger.info(
-                                "Server returned 416 for %s matching completed size %d B; verifying .part.",
-                                artifact.name,
-                                resume_offset,
-                            )
-                            return self._promote_verified_part(
-                                artifact=artifact,
-                                part_path=part_path,
-                                meta_path=meta_path,
-                                final_path=final_path,
-                                expected_bytes=expected_total,
-                                etag=part_meta.get("etag") or response.headers.get("ETag") or artifact.etag,
-                                resumed=True,
-                            )
-                        self._cleanup_partial(part_path, meta_path)
-                        raise ResumeMismatchError(
-                            f"HTTP 416 Range Not Satisfiable for {artifact.name} at offset {resume_offset}"
-                        )
-
-                    if status not in (200, 206):
-                        raise DownloadError(
-                            f"Unexpected HTTP {status} downloading {artifact.name} from {redacted_final_url}"
-                        )
-
-                    resp_etag = response.headers.get("ETag")
-                    stored_etag = part_meta.get("etag") or artifact.etag
-                    resumed = False
-                    effective_expected_bytes = artifact.expected_bytes
-
-                    if status == 206:
-                        if resume_offset == 0:
-                            raise ResumeMismatchError(
-                                f"Received HTTP 206 Partial Content for {artifact.name} without a Range request"
-                            )
-                        if stored_etag and resp_etag and resp_etag != stored_etag:
-                            if restarted_on_mismatch:
-                                raise ResumeMismatchError(
-                                    f"Repeated ETag mismatch on resume for {artifact.name}: "
-                                    f"expected {stored_etag}, got {resp_etag}"
+                        if status == 429:
+                            retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                            if attempt >= self.settings.max_retries:
+                                raise RateLimitError(
+                                    f"Rate limited (HTTP 429) downloading {artifact.name} from {safe_url}",
+                                    retry_after=retry_after,
                                 )
+                            delay = self._backoff_delay(attempt, retry_after=retry_after)
                             self.logger.warning(
-                                "ETag mismatch resuming %s (stored=%s, server=%s); restarting from byte 0.",
+                                "HTTP 429 downloading %s from %s (attempt %d/%d); sleeping %.2fs",
                                 artifact.name,
-                                stored_etag,
-                                resp_etag,
+                                safe_url,
+                                attempt + 1,
+                                self.settings.max_retries + 1,
+                                delay,
                             )
-                            self._cleanup_partial(part_path, meta_path)
-                            restarted_on_mismatch = True
+                            attempt += 1
+                            self._sleep(delay)
                             continue
 
-                        content_range = response.headers.get("Content-Range", "")
-                        range_match = _RANGE_RESP_RE.match(content_range.strip())
-                        if not range_match:
-                            raise ResumeMismatchError(
-                                f"Missing or invalid Content-Range header on 206 response for {artifact.name}: {content_range!r}"
-                            )
-                        range_start = int(range_match.group(1))
-                        range_total_raw = range_match.group(3)
-                        if range_start != resume_offset:
-                            raise ResumeMismatchError(
-                                f"Content-Range start {range_start} != local offset {resume_offset} for {artifact.name}"
-                            )
-                        if effective_expected_bytes is None and range_total_raw != "*":
-                            effective_expected_bytes = int(range_total_raw)
-                        resumed = True
-                    else:
-                        # status == 200
-                        if resume_offset > 0:
-                            self.logger.info(
-                                "Server ignored Range header for %s (returned 200); restarting from byte 0.",
+                        if status in _RETRYABLE_STATUS_CODES:
+                            if attempt >= self.settings.max_retries:
+                                raise DownloadError(
+                                    f"HTTP {status} downloading {artifact.name} from {safe_url} after retries"
+                                )
+                            delay = self._backoff_delay(attempt)
+                            self.logger.warning(
+                                "HTTP %d downloading %s from %s (attempt %d/%d); retrying in %.2fs",
+                                status,
                                 artifact.name,
+                                safe_url,
+                                attempt + 1,
+                                self.settings.max_retries + 1,
+                                delay,
                             )
-                            resume_offset = 0
-                        content_len_raw = response.headers.get("Content-Length")
-                        if (
-                            effective_expected_bytes is None
-                            and content_len_raw
-                            and content_len_raw.isdigit()
-                        ):
-                            effective_expected_bytes = int(content_len_raw)
+                            attempt += 1
+                            self._sleep(delay)
+                            continue
 
-                    # Re-check disk space if expected size was discovered from headers
-                    if remaining_preflight is None and effective_expected_bytes is not None:
-                        self.check_disk_space(dest_dir, max(0, effective_expected_bytes - resume_offset))
+                        if status == 416:
+                            total_from_range = parse_content_range_total(response.headers.get("Content-Range"))
+                            expected_total = artifact.expected_bytes or total_from_range
+                            if part_path.is_file() and expected_total is not None and resume_offset == expected_total:
+                                self.logger.info(
+                                    "Server returned 416 for %s matching completed size %d B; verifying .part.",
+                                    artifact.name,
+                                    resume_offset,
+                                )
+                                return self._promote_verified_part(
+                                    artifact=artifact,
+                                    part_path=part_path,
+                                    meta_path=meta_path,
+                                    final_path=final_path,
+                                    expected_bytes=expected_total,
+                                    etag=part_meta.get("etag") or response.headers.get("ETag") or artifact.etag,
+                                    resumed=True,
+                                )
+                            self._cleanup_partial(part_path, meta_path)
+                            raise ResumeMismatchError(
+                                f"HTTP 416 Range Not Satisfiable for {artifact.name} at offset {resume_offset}"
+                            )
 
-                    active_etag = resp_etag or stored_etag
-                    self._write_part_meta(
-                        meta_path,
-                        {
-                            "dataset_id": artifact.dataset_id.value,
-                            "name": artifact.name,
-                            "url": safe_url,
-                            "etag": active_etag,
-                            "expected_bytes": effective_expected_bytes,
-                            "updated_at": utc_now().isoformat(),
-                        },
-                    )
+                        if status not in (200, 206):
+                            raise DownloadError(
+                                f"Unexpected HTTP {status} downloading {artifact.name} from {redacted_final_url}"
+                            )
 
-                    file_mode = "ab" if resumed else "wb"
-                    bytes_written = 0
-                    self.logger.info(
-                        "%s %s from %s (offset=%d B, expected=%s B)",
-                        "Resuming" if resumed else "Downloading",
-                        artifact.name,
-                        redacted_final_url,
-                        resume_offset,
-                        f"{effective_expected_bytes:,}" if effective_expected_bytes is not None else "unknown",
-                    )
+                        resp_etag = response.headers.get("ETag")
+                        stored_etag = part_meta.get("etag") or artifact.etag
+                        resumed = False
+                        effective_expected_bytes = artifact.expected_bytes
 
-                    with part_path.open(file_mode) as handle:
-                        for chunk in response.iter_bytes(chunk_size=self.settings.chunk_size_bytes):
-                            if chunk:
-                                handle.write(chunk)
-                                bytes_written += len(chunk)
-                        handle.flush()
+                        if status == 206:
+                            if resume_offset == 0:
+                                raise ResumeMismatchError(
+                                    f"Received HTTP 206 Partial Content for {artifact.name} without a Range request"
+                                )
+                            if stored_etag and resp_etag and resp_etag != stored_etag:
+                                if restarted_on_mismatch:
+                                    raise ResumeMismatchError(
+                                        f"Repeated ETag mismatch on resume for {artifact.name}: "
+                                        f"expected {stored_etag}, got {resp_etag}"
+                                    )
+                                self.logger.warning(
+                                    "ETag mismatch resuming %s (stored=%s, server=%s); restarting from byte 0.",
+                                    artifact.name,
+                                    stored_etag,
+                                    resp_etag,
+                                )
+                                self._cleanup_partial(part_path, meta_path)
+                                restarted_on_mismatch = True
+                                continue
 
-                    return self._promote_verified_part(
-                        artifact=artifact,
-                        part_path=part_path,
-                        meta_path=meta_path,
-                        final_path=final_path,
-                        expected_bytes=effective_expected_bytes,
-                        etag=active_etag,
-                        resumed=resumed,
-                    )
+                            content_range = response.headers.get("Content-Range", "")
+                            range_match = _RANGE_RESP_RE.match(content_range.strip())
+                            if not range_match:
+                                raise ResumeMismatchError(
+                                    f"Missing or invalid Content-Range header on 206 response for {artifact.name}: {content_range!r}"
+                                )
+                            range_start = int(range_match.group(1))
+                            range_total_raw = range_match.group(3)
+                            if range_start != resume_offset:
+                                raise ResumeMismatchError(
+                                    f"Content-Range start {range_start} != local offset {resume_offset} for {artifact.name}"
+                                )
+                            if effective_expected_bytes is None and range_total_raw != "*":
+                                effective_expected_bytes = int(range_total_raw)
+                            resumed = True
+                        else:
+                            # status == 200
+                            if resume_offset > 0:
+                                self.logger.info(
+                                    "Server ignored Range header for %s (returned 200); restarting from byte 0.",
+                                    artifact.name,
+                                )
+                                resume_offset = 0
+                            content_len_raw = response.headers.get("Content-Length")
+                            if (
+                                effective_expected_bytes is None
+                                and content_len_raw
+                                and content_len_raw.isdigit()
+                            ):
+                                effective_expected_bytes = int(content_len_raw)
+
+                        # Re-check disk space if expected size was discovered from headers
+                        if remaining_preflight is None and effective_expected_bytes is not None:
+                            self.check_disk_space(dest_dir, max(0, effective_expected_bytes - resume_offset))
+
+                        active_etag = (resp_etag or stored_etag) if resumed else (resp_etag or artifact.etag)
+                        self._write_part_meta(
+                            meta_path,
+                            {
+                                "dataset_id": artifact.dataset_id.value,
+                                "name": artifact.name,
+                                "url": safe_url,
+                                "etag": active_etag,
+                                "expected_bytes": effective_expected_bytes,
+                                "updated_at": utc_now().isoformat(),
+                            },
+                        )
+
+                        file_mode = "ab" if resumed else "wb"
+                        bytes_written = 0
+                        self.logger.info(
+                            "%s %s from %s (offset=%d B, expected=%s B)",
+                            "Resuming" if resumed else "Downloading",
+                            artifact.name,
+                            redacted_final_url,
+                            resume_offset,
+                            f"{effective_expected_bytes:,}" if effective_expected_bytes is not None else "unknown",
+                        )
+
+                        with part_path.open(file_mode) as handle:
+                            for chunk in response.iter_bytes(chunk_size=self.settings.chunk_size_bytes):
+                                if chunk:
+                                    handle.write(chunk)
+                                    bytes_written += len(chunk)
+                            handle.flush()
+
+                        return self._promote_verified_part(
+                            artifact=artifact,
+                            part_path=part_path,
+                            meta_path=meta_path,
+                            final_path=final_path,
+                            expected_bytes=effective_expected_bytes,
+                            etag=active_etag,
+                            resumed=resumed,
+                        )
 
             except httpx.TransportError as exc:
                 if attempt >= self.settings.max_retries:
@@ -465,3 +482,7 @@ class StreamingDownloader:
                 attempt += 1
                 self._sleep(delay)
                 continue
+            except httpx.HTTPError as exc:
+                raise DownloadError(
+                    f"HTTP error downloading {artifact.name} from {safe_url}: {exc}"
+                ) from exc

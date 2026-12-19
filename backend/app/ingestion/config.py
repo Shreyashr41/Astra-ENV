@@ -7,7 +7,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.ingestion.models import DatasetId
+from app.ingestion.models import DatasetId, DiscoveryError, IngestionError
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -23,7 +23,36 @@ def redact_url(url: str) -> str:
     return sanitized
 
 
+def validate_https_url(
+    url: str,
+    error_cls: type[IngestionError] = DiscoveryError,
+) -> str:
+    """Ensure a URL uses the https scheme and includes a non-empty host."""
+    if not isinstance(url, str) or not url.strip():
+        raise error_cls("Invalid URL: empty or non-string URL rejected; only HTTPS URLs are permitted.")
+    if url != url.strip():
+        raise error_cls(
+            f"Invalid URL with leading or trailing whitespace rejected ({redact_url(url)}); only HTTPS URLs are permitted."
+        )
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "https" or not parts.netloc:
+        raise error_cls(
+            f"Non-HTTPS or invalid URL rejected ({redact_url(url)}); only HTTPS URLs with a valid host are permitted."
+        )
+    return url
+
+
+def suppress_httpx_info_logging() -> None:
+    """Prevent httpx/httpcore from logging full unredacted signed redirect URLs at INFO level."""
+    for logger_name in ("httpx", "httpcore"):
+        third_party_logger = logging.getLogger(logger_name)
+        if third_party_logger.level == logging.NOTSET or third_party_logger.level < logging.WARNING:
+            third_party_logger.setLevel(logging.WARNING)
+
+
 def get_acquisition_logger(name: str = "astra.ingestion") -> logging.Logger:
+    suppress_httpx_info_logging()
+
     logger = logging.getLogger(name)
     if not logger.handlers:
         handler = logging.StreamHandler()

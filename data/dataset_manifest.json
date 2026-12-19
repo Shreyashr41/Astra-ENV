@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-19T09:40:51.265900Z",
+  "project_root": "D:/Projects/ENV-ASTRA",
+  "datasets": {
+    "esa": {
+      "dataset_id": "esa",
+      "title": "ESA Anomaly Dataset (ESA-ADB)",
+      "source_url": "https://zenodo.org/records/12528696",
+      "license": "CC-BY-3.0-IGO",
+      "status": "not_downloaded",
+      "expected_total_bytes": null,
+      "downloaded_bytes": 0,
+      "last_discovered_at": null,
+      "last_updated_at": null,
+      "artifacts": [],
+      "notes": [
+        "Zenodo record metadata has license=null; fallback license CC-BY-3.0-IGO from esa/anomaly-dataset.",
+        "Benchmark reference repository: https://github.com/kplabs-pl/ESA-ADB (MIT)."
+      ]
+    },
+    "ops_sat_ad": {
+      "dataset_id": "ops_sat_ad",
+      "title": "OPS-SAT-AD Spacecraft Telemetry Anomaly Dataset",
+      "source_url": "https://zenodo.org/records/12588359",
+      "license": "CC-BY-4.0",
+      "status": "not_downloaded",
+      "expected_total_bytes": null,
+      "downloaded_bytes": 0,
+      "last_discovered_at": null,
+      "last_updated_at": null,
+      "artifacts": [],
+      "notes": [
+        "Zenodo HEAD on CSVs may omit Content-Length; rely on Zenodo record JSON for expected_bytes/md5 and send Accept-Encoding: identity.",
+        "GitHub repo kplabs-pl/OPS-SAT-AD hosts benchmark/loader code (MIT) and redirects data downloads to Zenodo."
+      ]
+    },
+    "nasa_smap_msl": {
+      "dataset_id": "nasa_smap_msl",
+      "title": "NASA SMAP & MSL Spacecraft Telemetry Anomaly Dataset (Telemanom)",
+      "source_url": "https://www.kaggle.com/datasets/patrickfleith/nasa-anomaly-detection-dataset-smap-msl",
+      "license": "Caltech/JPL BSD-style / Apache-2.0",
+      "status": "not_downloaded",
+      "expected_total_bytes": null,
+      "downloaded_bytes": 0,
+      "last_discovered_at": null,
+      "last_updated_at": null,
+      "artifacts": [],
+      "notes": [
+        "Original khundman/telemanom S3 links return 403; active telemetry archive mirror is Kaggle patrickfleith/nasa-anomaly-detection-dataset-smap-msl.",
+        "labeled_anomalies.csv from khundman/telemanom contains a duplicate P-2 chan_id row; never collapse rows by chan_id dict key."
+      ]
+    }
+  }
+}

@@ -6,9 +6,14 @@ from collections.abc import Callable
 
 import httpx
 
-from app.ingestion.config import IngestionSettings
+from app.ingestion.config import IngestionSettings, validate_https_url
 from app.ingestion.models import DatasetId
-from app.ingestion.sources.base import DatasetSourceAdapter, HTMLMetadataParser, probe_download_headers
+from app.ingestion.sources.base import (
+    DatasetSourceAdapter,
+    HTMLMetadataParser,
+    probe_download_headers,
+    request_with_retry,
+)
 from app.ingestion.sources.github import GitHubSourceAdapter
 from app.ingestion.sources.nasa import NasaTelemanomSourceAdapter
 from app.ingestion.sources.zenodo import ZenodoSourceAdapter
@@ -47,4 +52,6 @@ __all__ = [
     "ZenodoSourceAdapter",
     "create_source_adapter",
     "probe_download_headers",
+    "request_with_retry",
+    "validate_https_url",
 ]

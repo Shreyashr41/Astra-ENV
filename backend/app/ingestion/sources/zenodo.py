@@ -7,14 +7,15 @@ from typing import Any
 
 import httpx
 
-from app.ingestion.config import DATASET_SPECS, IngestionSettings
+from app.ingestion.config import DATASET_SPECS, IngestionSettings, validate_https_url
 from app.ingestion.models import (
     DatasetDiscoveryResult,
     DatasetId,
     DiscoveryError,
+    RateLimitError,
     RemoteArtifact,
 )
-from app.ingestion.sources.base import DatasetSourceAdapter
+from app.ingestion.sources.base import DatasetSourceAdapter, InsecureUrlDiscoveryError
 
 
 class ZenodoSourceAdapter(DatasetSourceAdapter):
@@ -54,12 +55,15 @@ class ZenodoSourceAdapter(DatasetSourceAdapter):
             f"Zenodo record {self.record_id} returned license=null; applying fallback license {self.spec.fallback_license}."
         )
         if self.spec.license_url:
+            validate_https_url(self.spec.license_url, error_cls=InsecureUrlDiscoveryError)
             try:
-                resp = self.client.get(self.spec.license_url, follow_redirects=True)
+                resp = self._request_with_retry("GET", self.spec.license_url)
                 if resp.status_code == 200 and resp.text.strip():
                     first_line = resp.text.strip().splitlines()[0].strip()
                     notes.append(f"Verified upstream LICENSE text ({first_line[:80]}) from {self.spec.license_url}.")
-            except httpx.HTTPError:
+            except InsecureUrlDiscoveryError:
+                raise
+            except (DiscoveryError, RateLimitError, httpx.HTTPError):
                 notes.append(
                     f"Could not fetch external LICENSE URL {self.spec.license_url}; using configured fallback {self.spec.fallback_license}."
                 )
@@ -114,6 +118,7 @@ class ZenodoSourceAdapter(DatasetSourceAdapter):
             )
             if not filename or not download_url:
                 continue
+            validate_https_url(download_url, error_cls=InsecureUrlDiscoveryError)
 
             checksum_type, checksum_value = self._parse_checksum(entry.get("checksum"))
             size_val = entry.get("size")
@@ -137,6 +142,7 @@ class ZenodoSourceAdapter(DatasetSourceAdapter):
 
         total_bytes = sum(a.expected_bytes for a in artifacts if a.expected_bytes is not None)
         source_url = (payload.get("links") or {}).get("self_html") or self.spec.source_url
+        validate_https_url(source_url, error_cls=InsecureUrlDiscoveryError)
 
         return DatasetDiscoveryResult(
             dataset_id=self._dataset_id,
