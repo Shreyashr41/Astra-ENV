@@ -48,6 +48,15 @@ pnpm-debug.log*
 # Telemetry Datasets & Generated Artifacts
 data/raw/*
 !data/raw/.gitkeep
+!data/raw/esa/
+data/raw/esa/*
+!data/raw/esa/.gitkeep
+!data/raw/ops_sat_ad/
+data/raw/ops_sat_ad/*
+!data/raw/ops_sat_ad/.gitkeep
+!data/raw/nasa_smap_msl/
+data/raw/nasa_smap_msl/*
+!data/raw/nasa_smap_msl/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 *.parquet
