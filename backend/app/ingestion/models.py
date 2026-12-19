@@ -176,3 +176,115 @@ class InventoryReport(BaseModel):
     manifest_path: str
     datasets: dict[DatasetId, DatasetInventoryEntry] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
+
+
+class FileInventoryEntry(BaseModel):
+    name: str
+    relative_path: str
+    size_bytes: int
+    human_size: str
+    extension: str
+    format: str
+    is_empty: bool
+
+
+class DirectoryInventory(BaseModel):
+    root: str
+    file_count: int
+    total_bytes: int
+    human_size: str
+    empty_file_count: int
+    non_empty_file_count: int
+    format_counts: dict[str, int] = Field(default_factory=dict)
+    extension_counts: dict[str, int] = Field(default_factory=dict)
+    files: list[FileInventoryEntry] = Field(default_factory=list)
+
+
+class ColumnSchema(BaseModel):
+    name: str
+    dtype: str
+    null_count: int = 0
+    role: str = "metadata"
+    distinct_count: int | None = None
+
+
+class CSVInspectionResult(BaseModel):
+    path: str
+    relative_path: str
+    format: str = "csv"
+    column_count: int
+    columns: list[str]
+    dtypes: dict[str, str] = Field(default_factory=dict)
+    null_counts: dict[str, int] = Field(default_factory=dict)
+    row_count: int
+    column_roles: dict[str, str] = Field(default_factory=dict)
+    min_timestamp: str | None = None
+    max_timestamp: str | None = None
+    distinct_channels: list[str] = Field(default_factory=list)
+    distinct_segments: list[int | str] = Field(default_factory=list)
+
+
+class ParquetInspectionResult(BaseModel):
+    path: str
+    relative_path: str
+    format: str = "parquet"
+    num_rows: int
+    num_row_groups: int
+    column_names: list[str]
+    dtypes: dict[str, str] = Field(default_factory=dict)
+    schema_arrow: str
+
+
+class JSONInspectionResult(BaseModel):
+    path: str
+    relative_path: str
+    format: str = "json"
+    top_level_type: str
+    top_level_keys: list[str] = Field(default_factory=list)
+    nested_key_types: dict[str, str] = Field(default_factory=dict)
+    record_count: int | None = None
+    truncated: bool = False
+
+
+class NumpyHeaderResult(BaseModel):
+    path: str
+    relative_path: str
+    format: str = "npy"
+    shape: tuple[int, ...]
+    dtype: str
+    row_count: int | None = None
+    column_count: int | None = None
+    fortran_order: bool = False
+
+
+class NumpyLabelInspection(BaseModel):
+    path: str
+    relative_path: str
+    record_count: int
+    column_count: int
+    columns: list[str]
+    dtypes: dict[str, str] = Field(default_factory=dict)
+    duplicate_chan_ids: dict[str, int] = Field(default_factory=dict)
+    unlabeled_chan_ids: list[str] = Field(default_factory=list)
+    labeled_chan_ids: list[str] = Field(default_factory=list)
+
+
+class ZippedDataFrameResult(BaseModel):
+    archive_path: str
+    relative_path: str
+    member_count: int
+    sample_members: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    dtypes: dict[str, str] = Field(default_factory=dict)
+    row_count: int | None = None
+    column_roles: dict[str, str] = Field(default_factory=dict)
+    index_type: str | None = None
+    index_tz: str | None = None
+    min_ts: str | None = None
+    max_ts: str | None = None
+    is_monotonic_increasing: bool | None = None
+    duplicate_timestamps: int | None = None
+    null_counts: dict[str, int] = Field(default_factory=dict)
+    numeric_columns: list[str] = Field(default_factory=list)
+    categorical_columns: list[str] = Field(default_factory=list)
+    unsafe_members: list[str] = Field(default_factory=list)
